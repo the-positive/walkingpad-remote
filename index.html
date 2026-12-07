@@ -1,0 +1,452 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111418">
+<title>Walking Pad Remote</title>
+<style>
+  :root {
+    --bg: #111418; --card: #1b2027; --line: #2a313b; --text: #eef1f5; --muted: #8a94a3;
+    --go: #2fbf71; --stop: #e5484d; --accent: #4c9aff; --warn: #f5a524;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body { min-height: 100dvh; display: flex; flex-direction: column; gap: 14px;
+    padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); max-width: 520px; margin: 0 auto; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  .pill { font-size: 13px; padding: 6px 10px; border-radius: 999px; background: var(--card);
+    color: var(--muted); border: 1px solid var(--line); white-space: nowrap; }
+  .pill.on { color: var(--go); border-color: #2fbf7166; }
+  .pill.busy { color: var(--warn); border-color: #f5a52466; }
+  button { font: inherit; color: inherit; border-radius: 16px; background: var(--card);
+    border: 1px solid var(--line); cursor: pointer; touch-action: manipulation; user-select: none; }
+  button:active { transform: scale(.97); }
+  button:disabled { opacity: .35; pointer-events: none; }
+  #connect { width: 100%; padding: 18px; font-size: 18px; font-weight: 600;
+    background: var(--accent); border-color: var(--accent); color: #fff; }
+  .speed { background: var(--card); border: 1px solid var(--line); border-radius: 20px; padding: 18px; text-align: center; }
+  .speed .now { font-size: 72px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
+  .speed .unit { font-size: 18px; color: var(--muted); margin-left: 6px; font-weight: 500; }
+  .speed .target { margin-top: 8px; color: var(--muted); font-size: 15px; min-height: 1.2em; }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 14px; }
+  .stat { font-size: 12px; color: var(--muted); }
+  .stat b { display: block; font-size: 20px; color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .controls { display: flex; flex-direction: column; gap: 12px; }
+  .adjust { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .adjust button { padding: 20px 0; font-size: 34px; font-weight: 600; }
+  .presets { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .presets button { padding: 14px 0; font-size: 16px; font-variant-numeric: tabular-nums; }
+  #start { width: 100%; padding: 24px 0; font-size: 22px; font-weight: 700; background: var(--go); border-color: var(--go); color: #06210f; }
+  #stop { width: 100%; padding: 28px 0; font-size: 26px; font-weight: 800; letter-spacing: .04em;
+    background: var(--stop); border-color: var(--stop); color: #fff; }
+  .alert { display: none; padding: 12px 14px; border-radius: 14px; background: #3a2e16;
+    border: 1px solid var(--warn); font-size: 14px; line-height: 1.4; }
+  .alert.show { display: block; }
+  .row { display: flex; justify-content: flex-end; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); }
+  .row button { padding: 8px 12px; border-radius: 10px; font-size: 13px; }
+  details { font-size: 12px; color: var(--muted); }
+  summary { cursor: pointer; padding: 4px 0; }
+  .tests { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+  .tests button { padding: 12px 6px; font-size: 14px; border-radius: 12px; }
+  .tests input { grid-column: span 2; font: inherit; font-size: 14px; padding: 10px; border-radius: 10px;
+    background: #0b0d10; color: var(--text); border: 1px solid var(--line); }
+  #log { white-space: pre-wrap; font-family: ui-monospace, Consolas, monospace; font-size: 11px; max-height: 240px;
+    overflow: auto; background: #0b0d10; border: 1px solid var(--line); border-radius: 10px; padding: 8px; margin-top: 8px; }
+</style>
+</head>
+<body>
+  <header>
+    <h1>Walking Pad Remote</h1>
+    <span id="status" class="pill">Not connected</span>
+  </header>
+
+  <div id="alert" class="alert" role="alert"></div>
+
+  <button id="connect">Connect to treadmill</button>
+
+  <section class="speed" aria-live="polite">
+    <div><span id="now" class="now">0.0</span><span id="unit" class="unit"></span></div>
+    <div id="target" class="target"></div>
+    <div class="stats">
+      <div class="stat">Time<b id="time">0:00</b></div>
+      <div class="stat">Distance<b id="dist">0.00</b></div>
+      <div class="stat">Steps<b id="steps">0</b></div>
+    </div>
+  </section>
+
+  <section class="controls">
+    <div class="adjust">
+      <button id="slower" aria-label="Slower" disabled>−</button>
+      <button id="faster" aria-label="Faster" disabled>+</button>
+    </div>
+    <div class="presets" id="presets"></div>
+    <button id="start" disabled>Start</button>
+    <button id="stop" disabled>STOP</button>
+  </section>
+
+  <div class="row">
+    <button id="disconnect" disabled>Disconnect</button>
+  </div>
+
+  <details>
+    <summary>Test panel</summary>
+    <div class="tests">
+      <input id="rawHex" placeholder="hex bytes, checksum added, e.g. a9 a3 01 01" autocomplete="off" spellcheck="false">
+      <button data-test="raw">Send bytes</button>
+      <button data-test="copy">Copy log</button>
+    </div>
+  </details>
+
+  <details id="logbox">
+    <summary>Technical log</summary>
+    <div id="log"></div>
+  </details>
+
+<script>
+/*
+ * Protocol used by EsangLinker treadmill modules (learned from the official app):
+ *   service FFF0, notifications on FFF1, writes to FFF2.
+ *   Every packet: A9, command, length, data[length], XOR of all previous bytes.
+ *   Session: treadmill sends "A9 08 01 FF" (hello) -> we answer "A9 08 01 <random>"
+ *            treadmill sends "A9 08 04 d0..d3" (pair code) -> we answer "A9 08 04" + 4 scrambled bytes
+ *            treadmill then streams "A9 02 0D ..." status; we send a heartbeat every second.
+ *   Speeds are whole numbers in tenths of the treadmill's unit (mph or km/h).
+ */
+const SERVICE = 0xfff0, NOTIFY = 0xfff1, WRITE = 0xfff2;
+
+let device = null, writer = null, connected = false, wantConnected = false, paired = false;
+let speed = 0, target = null, pendingTarget = null, state = 0, hbSpeed = 0;
+let minSpeed = 10, maxSpeed = 60, rangeKnown = false, miles = true, unitKnown = false;
+let time = 0, distance = 0, steps = 0;
+let heartTimer = null, helloTimer = null, speedTimer = null, alertTimer = null, startTimer = null;
+let wakeLock = null, deviceQueried = false, lastHelloReply = 0;
+const seenPair = new Set();
+let writeQueue = Promise.resolve();
+
+const $ = id => document.getElementById(id);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const hex = bytes => Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join(' ');
+const rand = n => Math.floor(Math.random() * n);
+const running = () => speed > 0 || state === 1 || state === 2;
+
+function log(msg) {
+  const el = $('log');
+  el.textContent = `${new Date().toLocaleTimeString()}  ${msg}\n` + el.textContent.slice(0, 15000);
+}
+function showAlert(msg, ms) {
+  clearTimeout(alertTimer);
+  $('alert').textContent = msg;
+  $('alert').classList.add('show');
+  if (ms) alertTimer = setTimeout(hideAlert, ms);
+}
+function hideAlert() { $('alert').classList.remove('show'); }
+function setStatus(text, cls) {
+  $('status').textContent = text;
+  $('status').className = 'pill' + (cls ? ' ' + cls : '');
+}
+
+// ---------- rendering ----------
+const fmt = v => (v / 10).toFixed(1);
+const unitName = () => miles ? 'mph' : 'km/h';
+const clamp = v => Math.max(minSpeed, Math.min(maxSpeed, v));
+
+function render() {
+  $('now').textContent = fmt(speed);
+  $('unit').textContent = unitName();
+  if (!connected) $('target').textContent = '';
+  else if (!paired) $('target').textContent = 'Pairing with treadmill…';
+  else if (pendingTarget != null && !running()) $('target').textContent = `Will go to ${fmt(pendingTarget)} ${unitName()} after start`;
+  else if (target != null) $('target').textContent = `Target ${fmt(target)} ${unitName()}`;
+  else $('target').textContent = 'Ready — press Start';
+
+  $('time').textContent = `${Math.floor(time / 60)}:${String(time % 60).padStart(2, '0')}`;
+  $('dist').textContent = (miles ? distance / 1609.344 : distance / 1000).toFixed(2);
+  $('steps').textContent = steps;
+
+  const ready = connected && paired;
+  for (const id of ['slower', 'faster', 'start', 'stop']) $(id).disabled = !ready;
+  $('stop').disabled = !connected;   // STOP is always available while connected
+  $('disconnect').disabled = !connected;
+  document.querySelectorAll('#presets button').forEach(b => b.disabled = !ready);
+  $('connect').style.display = connected ? 'none' : '';
+  $('connect').disabled = wantConnected && !connected;
+}
+
+function buildPresets() {
+  const list = miles ? [10, 15, 20, 25] : [20, 30, 40, 50];
+  $('presets').innerHTML = '';
+  for (const p of list) {
+    const b = document.createElement('button');
+    b.textContent = fmt(p);
+    b.onclick = () => setTarget(clamp(p));
+    $('presets').appendChild(b);
+  }
+  render();
+}
+
+// ---------- sending ----------
+function packet(bytes) {
+  const out = bytes.slice();
+  out.push(bytes.reduce((x, b) => x ^ b, 0));
+  return new Uint8Array(out);
+}
+
+function send(bytes, label, quiet) {
+  const data = packet(bytes);
+  writeQueue = writeQueue.then(async () => {
+    if (!writer) return;
+    if (!quiet) log(`→ ${label}  [${hex(data)}]`);
+    if (writer.writeValueWithoutResponse) await writer.writeValueWithoutResponse(data);
+    else await writer.writeValue(data);
+    await sleep(80);
+  }).catch(e => log(`write failed (${label}): ${e.message}`));
+  return writeQueue;
+}
+
+function sendSpeed(v) {
+  hbSpeed = v;
+  return send([0xa9, 0x01, 0x01, v], `Set speed ${fmt(v)}`);
+}
+
+function setTarget(v) {
+  target = v;
+  if (!running()) { pendingTarget = v; render(); return; }
+  pendingTarget = null;
+  render();
+  clearTimeout(speedTimer);
+  speedTimer = setTimeout(() => sendSpeed(v), 250);
+}
+
+function bump(dir) {
+  const base = target ?? (speed || minSpeed);
+  setTarget(clamp(base + dir));
+}
+
+// Answer to the treadmill's pair code, same scrambling as the official app.
+function pairAnswer(key) {
+  const a = rand(16) || 14, b = rand(16) || 2;
+  const s = (a + b) & 0xff, p = (a * b) & 0xff;
+  return [[a, b, s, p], [a, b, p, s], [s, a, b, p], [p, a, b, s], [s, p, a, b], [p, s, a, b]][key % 6];
+}
+
+function sendHello() { send([0xa9, 0x08, 0x01, rand(255)], 'Hello reply'); }
+
+function heartbeat() {
+  // The app sends this every second so the treadmill knows the phone is still there.
+  send([0xa9, 0xa0, 0x03, state & 0x0f, hbSpeed & 0xff, 0x00], 'heartbeat', true);
+  if (!rangeKnown) send([0xa9, 0x0a, 0x01, rand(255)], 'Ask speed range', true);
+}
+
+// ---------- receiving ----------
+function onNotify(e) {
+  const v = e.target.value;
+  const all = new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+  // A notification can hold more than one packet; split them by their length byte.
+  let i = 0;
+  while (i < all.length) {
+    if (all[i] !== 0xa9 || i + 2 >= all.length) { i++; continue; }
+    const n = all[i + 2] + 4;
+    const p = all.slice(i, i + n);
+    i += n;
+    if (p.length < 4) continue;
+    handlePacket(p);
+  }
+}
+
+function handlePacket(p) {
+  const cmd = p[1], len = p[2], d = p.slice(3, 3 + len);
+  const quiet = cmd === 0x02;   // status stream is noisy
+  if (!quiet) log(`← ${hex(p)}`);
+
+  if (cmd === 0x08 && len === 1) {                 // hello from treadmill
+    clearTimeout(helloTimer);
+    const now = Date.now();
+    if (now - lastHelloReply > 1500) { lastHelloReply = now; sendHello(); }
+    return;
+  }
+  if (cmd === 0x08 && len === 4) {                 // pair code
+    const key = hex(p);
+    if (seenPair.has(key)) return;
+    seenPair.add(key);
+    send([0xa9, 0x08, 0x04, ...pairAnswer(d[3])], 'Pair answer');
+    return;
+  }
+  if (cmd === 0x02 && (len === 0x0d || len === 0x0e)) {   // status stream = we are paired
+    const sum = p.slice(0, -1).reduce((x, b) => x ^ b, 0);
+    if (sum !== p[p.length - 1]) { log('status packet with bad checksum ignored'); return; }
+    if (!paired) {
+      paired = true;
+      setStatus('Connected', 'on');
+      log('paired ✔ treadmill is accepting commands');
+      hideAlert();
+      send([0xa9, 0xf2, 0x01, 0x2f], 'Ask units');
+    }
+    if (!deviceQueried) { deviceQueried = true; send([0xa9, 0x1e, 0x01, 0xfe], 'Ask device info'); }
+    if (!heartTimer) { heartbeat(); heartTimer = setInterval(heartbeat, 1000); }
+    const be = (a, b) => [...p.slice(a, b)].reduce((x, y) => x * 256 + y, 0);
+    distance = be(7, 9); steps = be(9, 12); time = be(12, 14);
+    render();
+    return;
+  }
+  if (cmd === 0x09 && len >= 1) {                  // treadmill state
+    const was = running();
+    state = d[0];
+    log(`   state ${state}`);
+    if (!running()) clearTimeout(startTimer);
+    else if (!was && pendingTarget != null) applyPending();
+    render();
+    return;
+  }
+  if ((cmd === 0xf4 || cmd === 0xe0) && len >= 1) {   // current speed
+    const was = running();
+    speed = d[0];
+    hbSpeed = speed;
+    if (running() && !was && pendingTarget != null) applyPending();
+    render();
+    return;
+  }
+  if (cmd === 0x0a && len >= 2) {                  // speed range
+    minSpeed = d[0] || minSpeed; maxSpeed = d[1] || maxSpeed; rangeKnown = true;
+    log(`   speed range ${fmt(minSpeed)}–${fmt(maxSpeed)}`);
+    return;
+  }
+  if (cmd === 0xf2 && len >= 1) {                  // units
+    miles = d[0] === 2; unitKnown = true;
+    log(`   units: ${unitName()}`);
+    buildPresets();
+    return;
+  }
+  if (cmd === 0x03) {                              // error codes
+    showAlert(`Treadmill reported error code ${d[d.length - 1]}.`, 8000);
+  }
+}
+
+function applyPending() {
+  const t = pendingTarget;
+  pendingTarget = null;
+  if (t == null) return;
+  target = t;
+  setTimeout(() => sendSpeed(t), 600);
+}
+
+// ---------- connection ----------
+async function setup() {
+  setStatus('Connecting…', 'busy');
+  paired = false; seenPair.clear(); deviceQueried = false; rangeKnown = false;
+  render();
+  const server = await device.gatt.connect();
+  const svc = await server.getPrimaryService(SERVICE);
+  writer = await svc.getCharacteristic(WRITE);
+  const notify = await svc.getCharacteristic(NOTIFY);
+  notify.addEventListener('characteristicvaluechanged', onNotify);
+  await notify.startNotifications();
+  connected = true;
+  setStatus('Pairing…', 'busy');
+  log(`connected to ${device.name || 'treadmill'}, waiting for its hello`);
+  // If the treadmill does not say hello within 3 s, greet it first (the app does the same).
+  helloTimer = setTimeout(sendHello, 3000);
+  setTimeout(() => {
+    if (connected && !paired) showAlert('Connected but not paired yet. Make sure the Gymax app, Treadmill Pro and nRF Connect are all closed, then tap Disconnect and connect again.');
+  }, 12000);
+  keepAwake();
+  render();
+}
+
+async function connect() {
+  if (!navigator.bluetooth) { showAlert('This browser cannot use Bluetooth. Open this page in Chrome on Android.'); return; }
+  hideAlert();
+  try {
+    if (!device) {
+      device = await navigator.bluetooth.requestDevice({
+        filters: [{ namePrefix: 'Esang' }, { namePrefix: 'ESang' }, { namePrefix: 'ESLinker' }, { namePrefix: 'ESBRLinker' }, { services: [0x1826] }],
+        optionalServices: [SERVICE],
+      });
+      device.addEventListener('gattserverdisconnected', onDisconnected);
+    }
+    wantConnected = true;
+    await setup();
+  } catch (e) {
+    log('connect error: ' + e.message);
+    wantConnected = false;
+    setStatus('Not connected');
+    showAlert(`Could not connect (${e.name}): ${e.message}`);
+    $('logbox').open = true;
+    render();
+  }
+}
+
+function stopTimers() {
+  clearInterval(heartTimer); heartTimer = null;
+  clearTimeout(helloTimer); clearTimeout(startTimer); clearTimeout(speedTimer);
+}
+
+async function onDisconnected() {
+  const wasRunning = running();
+  connected = false; paired = false; writer = null;
+  stopTimers();
+  log('disconnected');
+  render();
+  if (!wantConnected) { setStatus('Not connected'); return; }
+  if (wasRunning) showAlert('Lost connection while the belt was moving. Reconnecting… If it does not come back, step off and switch the treadmill off at its power switch.');
+  for (let i = 0; i < 6 && wantConnected && !connected; i++) {
+    setStatus('Reconnecting…', 'busy');
+    try { await setup(); return; }
+    catch (e) { log('reconnect failed: ' + e.message); await sleep(1500 * (i + 1)); }
+  }
+  if (!connected) { wantConnected = false; setStatus('Not connected'); render(); }
+}
+
+function disconnect() {
+  wantConnected = false;
+  if (device?.gatt.connected) device.gatt.disconnect();
+}
+
+async function keepAwake() {
+  try {
+    if ('wakeLock' in navigator && !wakeLock && document.visibilityState === 'visible') {
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => { wakeLock = null; });
+    }
+  } catch (e) { log('screen wake lock unavailable: ' + e.message); }
+}
+document.addEventListener('visibilitychange', () => { if (connected) keepAwake(); });
+
+// ---------- buttons ----------
+$('connect').onclick = connect;
+$('disconnect').onclick = disconnect;
+$('faster').onclick = () => bump(+1);
+$('slower').onclick = () => bump(-1);
+$('start').onclick = () => {
+  if (target != null) pendingTarget = target;
+  send([0xa9, 0xa3, 0x01, 0x01], 'Start');
+  // The treadmill counts down ~3 s before the belt moves; apply the chosen speed after that.
+  clearTimeout(startTimer);
+  startTimer = setTimeout(() => { if (pendingTarget != null) applyPending(); }, 4500);
+  render();
+};
+$('stop').onclick = () => {
+  clearTimeout(speedTimer); clearTimeout(startTimer);
+  pendingTarget = null;
+  send([0xa9, 0xa3, 0x01, 0x00], 'Stop');
+};
+
+document.querySelectorAll('[data-test]').forEach(b => b.onclick = async () => {
+  if (b.dataset.test === 'copy') {
+    try { await navigator.clipboard.writeText($('log').textContent); showAlert('Log copied.', 2000); }
+    catch { showAlert('Copy failed; screenshot the log instead.', 3000); }
+    return;
+  }
+  if (!connected) { showAlert('Connect first.', 2000); return; }
+  const bytes = ($('rawHex').value.match(/[0-9a-f]{2}/gi) || []).map(h => parseInt(h, 16));
+  if (!bytes.length) { showAlert('Type some hex bytes first.', 2500); return; }
+  send(bytes, 'raw');
+});
+
+buildPresets();
+log(`page v4 · secure page: ${window.isSecureContext} · Bluetooth API: ${!!navigator.bluetooth}`);
+</script>
+</body>
+</html>
