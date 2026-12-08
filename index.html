@@ -31,7 +31,13 @@
   .speed .now { font-size: 72px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
   .speed .unit { font-size: 18px; color: var(--muted); margin-left: 6px; font-weight: 500; }
   .speed .target { margin-top: 8px; color: var(--muted); font-size: 15px; min-height: 1.2em; }
-  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 14px; }
+  .today-label { margin-top: 16px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 8px; }
+  #history table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px; font-variant-numeric: tabular-nums; }
+  #history th { text-align: right; font-weight: 500; color: var(--muted); padding: 6px 4px; border-bottom: 1px solid var(--line); }
+  #history td { text-align: right; color: var(--text); padding: 8px 4px; border-bottom: 1px solid var(--line); }
+  #history th:first-child, #history td:first-child { text-align: left; }
+  #history p { margin: 8px 0; }
   .stat { font-size: 12px; color: var(--muted); }
   .stat b { display: block; font-size: 20px; color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
   .controls { display: flex; flex-direction: column; gap: 12px; }
@@ -70,10 +76,12 @@
   <section class="speed" aria-live="polite">
     <div><span id="now" class="now">0.0</span><span id="unit" class="unit"></span></div>
     <div id="target" class="target"></div>
+    <div class="today-label">Today's totals</div>
     <div class="stats">
       <div class="stat">Time<b id="time">0:00</b></div>
       <div class="stat">Distance<b id="dist">0.00</b></div>
       <div class="stat">Steps<b id="steps">0</b></div>
+      <div class="stat">Calories<b id="kcal">0</b></div>
     </div>
   </section>
 
@@ -90,6 +98,11 @@
   <div class="row">
     <button id="disconnect" disabled>Disconnect</button>
   </div>
+
+  <details id="historybox">
+    <summary>History</summary>
+    <div id="history"></div>
+  </details>
 
   <details>
     <summary>Test panel</summary>
@@ -120,7 +133,76 @@ const SERVICE = 0xfff0, NOTIFY = 0xfff1, WRITE = 0xfff2;
 let device = null, writer = null, connected = false, wantConnected = false, paired = false;
 let speed = 0, target = null, pendingTarget = null, state = 0, hbSpeed = 0;
 let minSpeed = 10, maxSpeed = 60, rangeKnown = false, miles = true, unitKnown = false;
-let time = 0, distance = 0, steps = 0;
+// ---------- daily totals ----------
+// The treadmill zeroes its own counters every time it stops. We keep today's running total
+// on the phone: total = banked + (latest treadmill reading − base). When the treadmill's counters
+// drop (it was stopped), the session so far is moved into "banked". At a new day the total is
+// archived into the history list and everything starts from zero.
+const STORE = 'walkpad-totals-v1';
+const ZERO = () => ({ t: 0, d: 0, s: 0, k: 0 });   // seconds, meters, steps, hundredths of kcal
+const todayKey = () => new Date().toLocaleDateString('en-CA');   // YYYY-MM-DD, local time
+let day = { date: todayKey(), banked: ZERO(), base: ZERO(), last: ZERO() };
+let history = [];
+
+function loadTotals() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORE));
+    if (saved?.day) day = saved.day;
+    if (Array.isArray(saved?.history)) history = saved.history;
+  } catch {}
+  rollover();
+}
+function saveTotals() {
+  try { localStorage.setItem(STORE, JSON.stringify({ day, history })); } catch {}
+}
+function totals() {
+  const out = {};
+  for (const k of ['t', 'd', 's', 'k']) out[k] = day.banked[k] + Math.max(0, day.last[k] - day.base[k]);
+  return out;
+}
+function rollover() {
+  const now = todayKey();
+  if (day.date === now) return;
+  const tot = totals();
+  if (tot.t > 0 || tot.d > 0 || tot.s > 0) {
+    history.unshift({ date: day.date, ...tot });
+    history = history.slice(0, 90);
+  }
+  // Start the new day from whatever the treadmill currently shows, so yesterday is not counted twice.
+  day = { date: now, banked: ZERO(), base: { ...day.last }, last: { ...day.last } };
+  saveTotals();
+  renderHistory();
+  render();
+}
+function onCounters(cur) {
+  rollover();
+  const L = day.last;
+  if (cur.t < L.t || cur.d < L.d || cur.s < L.s) {
+    // Treadmill reset its counters (stopped) — keep what was walked so far.
+    for (const k of ['t', 'd', 's', 'k']) day.banked[k] += Math.max(0, L[k] - day.base[k]);
+    day.base = ZERO();
+    log('   treadmill counters reset; session added to today\'s total');
+  }
+  day.last = cur;
+  saveTotals();
+}
+
+function fmtTime(sec) {
+  const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
+}
+const fmtDist = m => (miles ? m / 1609.344 : m / 1000).toFixed(2);
+const fmtKcal = k => Math.floor(k / 100);
+
+function renderHistory() {
+  const el = $('history');
+  if (!history.length) { el.innerHTML = '<p>Past days will show up here. Today\'s totals move here automatically after midnight.</p>'; return; }
+  const rows = history.map(h => {
+    const date = new Date(h.date + 'T12:00').toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+    return `<tr><td>${date}</td><td>${fmtTime(h.t)}</td><td>${fmtDist(h.d)}</td><td>${h.s.toLocaleString()}</td><td>${fmtKcal(h.k)}</td></tr>`;
+  }).join('');
+  el.innerHTML = `<table><thead><tr><th>Day</th><th>Time</th><th>${miles ? 'mi' : 'km'}</th><th>Steps</th><th>Cal</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
 let heartTimer = null, helloTimer = null, speedTimer = null, alertTimer = null, startTimer = null;
 let wakeLock = null, deviceQueried = false, lastHelloReply = 0;
 const seenPair = new Set();
@@ -162,9 +244,11 @@ function render() {
   else if (target != null) $('target').textContent = `Target ${fmt(target)} ${unitName()}`;
   else $('target').textContent = 'Ready — press Start';
 
-  $('time').textContent = `${Math.floor(time / 60)}:${String(time % 60).padStart(2, '0')}`;
-  $('dist').textContent = (miles ? distance / 1609.344 : distance / 1000).toFixed(2);
-  $('steps').textContent = steps;
+  const tot = totals();
+  $('time').textContent = fmtTime(tot.t);
+  $('dist').textContent = fmtDist(tot.d);
+  $('steps').textContent = tot.s.toLocaleString();
+  $('kcal').textContent = fmtKcal(tot.k);
 
   const ready = connected && paired;
   for (const id of ['slower', 'faster', 'start', 'stop']) $(id).disabled = !ready;
@@ -287,7 +371,7 @@ function handlePacket(p) {
     if (!deviceQueried) { deviceQueried = true; send([0xa9, 0x1e, 0x01, 0xfe], 'Ask device info'); }
     if (!heartTimer) { heartbeat(); heartTimer = setInterval(heartbeat, 1000); }
     const be = (a, b) => [...p.slice(a, b)].reduce((x, y) => x * 256 + y, 0);
-    distance = be(7, 9); steps = be(9, 12); time = be(12, 14);
+    onCounters({ k: be(4, 7), d: be(7, 9), s: be(9, 12), t: be(12, 14) });
     render();
     return;
   }
@@ -317,6 +401,7 @@ function handlePacket(p) {
     miles = d[0] === 2; unitKnown = true;
     log(`   units: ${unitName()}`);
     buildPresets();
+    renderHistory();
     return;
   }
   if (cmd === 0x03) {                              // error codes
@@ -412,7 +497,11 @@ async function keepAwake() {
     }
   } catch (e) { log('screen wake lock unavailable: ' + e.message); }
 }
-document.addEventListener('visibilitychange', () => { if (connected) keepAwake(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') rollover();
+  if (connected) keepAwake();
+});
+setInterval(rollover, 60000);   // catches midnight while the page is open
 
 // ---------- buttons ----------
 $('connect').onclick = connect;
@@ -445,8 +534,10 @@ document.querySelectorAll('[data-test]').forEach(b => b.onclick = async () => {
   send(bytes, 'raw');
 });
 
+loadTotals();
 buildPresets();
-log(`page v4 · secure page: ${window.isSecureContext} · Bluetooth API: ${!!navigator.bluetooth}`);
+renderHistory();
+log(`page v5 ·secure page: ${window.isSecureContext} · Bluetooth API: ${!!navigator.bluetooth}`);
 </script>
 </body>
 </html>
